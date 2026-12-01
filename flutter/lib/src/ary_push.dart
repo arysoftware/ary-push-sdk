@@ -120,19 +120,17 @@ class ARYPush {
 
   /// Hands the SDK an FCM registration token.
   ///
-  /// Only needed on **iOS**, and only when the application sends through Firebase rather than
-  /// straight to APNs. iOS gives the SDK an APNs device token, which is a different value from an
-  /// FCM registration token; a backend that sends through Firebase must be given the Firebase one,
-  /// and only Firebase knows it.
+  /// Optional. The SDK finds the FCM token by itself on both platforms: on iOS it reads it from
+  /// Firebase Messaging whenever Firebase is in the app (at start, on every return to the
+  /// foreground and whenever Firebase announces a new token), and on Android it asks FCM at start
+  /// and on every return to the foreground. Applications that already forward the token can keep
+  /// doing so; it only makes a rotation reach the SDK a little sooner:
   ///
   /// ```dart
   /// FirebaseMessaging.instance.onTokenRefresh.listen(ARYPush.setFCMToken);
-  /// final String? token = await FirebaseMessaging.instance.getToken();
-  /// if (token != null) await ARYPush.setFCMToken(token);
   /// ```
   ///
-  /// Accepted and ignored on Android, where FCM tokens reach the SDK directly, so this can be
-  /// called unconditionally from shared code.
+  /// The same token twice is ignored, so calling this costs nothing.
   static Future<void> setFCMToken(String token) =>
       _platform.invoke<void>('setFCMToken', <String, Object?>{'token': token});
 

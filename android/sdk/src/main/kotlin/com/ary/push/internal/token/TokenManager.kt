@@ -5,6 +5,7 @@ import com.ary.push.internal.storage.StorageManager
 import com.ary.push.model.PushProvider
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.resume
 
@@ -55,6 +56,33 @@ internal class TokenManager(
 
     /** Forces a fresh read from FCM, bypassing the cached value. */
     suspend fun refreshToken(): String? = requestFromFirebase()
+
+    /**
+     * Reconciles the stored token with the one FCM holds now. Called on every start.
+     *
+     * The stored token cannot be trusted on its own. FCM reports a rotation through
+     * `onNewToken`, but only to the single highest-priority messaging service: in an application
+     * with its own service -- every Flutter application using firebase_messaging -- that is not
+     * the SDK's, and the SDK would keep sending to a token FCM has already replaced. An Android
+     * backup restore can also bring back a token from another installation. Asking FCM costs
+     * little (it answers from its own cache) and corrects both on the next launch.
+     *
+     * A different token is applied exactly like `onNewToken`: stored, then the backend is told.
+     * When FCM cannot answer -- not configured, no Play services, offline, or slower than
+     * [TRANSPORT_TIMEOUT_MS] -- the stored token is kept.
+     */
+    suspend fun syncWithTransport(): String? {
+        val stored = currentToken
+        val current = withTimeoutOrNull(TRANSPORT_TIMEOUT_MS) { requestFromFirebase() }
+        if (current == null) {
+            if (stored != null) PushLogger.d { "FCM did not answer; keeping the stored push token" }
+            return stored
+        }
+        if (stored != null && stored != current) {
+            PushLogger.i { "Stored push token was out of date; replaced with FCM's current token" }
+        }
+        return current
+    }
 
     /**
      * Records a token reported by `FirebaseMessagingService.onNewToken`.
@@ -114,6 +142,10 @@ internal class TokenManager(
     // ------------------------------------------------------------------ internals
 
     private suspend fun requestFromFirebase(): String? {
+        val source = tokenSourceForTesting
+        if (source != null) {
+            return source()?.takeIf { it.isNotBlank() }?.also { handleNewToken(it, PushProvider.FCM) }
+        }
         val messaging = firebaseMessaging() ?: return null
         return try {
             val token: String? = suspendCancellableCoroutine { continuation ->
@@ -161,5 +193,14 @@ internal class TokenManager(
         // never propagate into FCM's service thread.
         runCatching { listener(token) }
             .onFailure { PushLogger.e(it) { "Token refresh listener threw" } }
+    }
+
+    internal companion object {
+        /** How long a start waits for FCM before keeping the stored token. */
+        const val TRANSPORT_TIMEOUT_MS: Long = 10_000L
+
+        /** Replaces FCM in tests, which cannot run Google Play services. Null in production. */
+        @Volatile
+        var tokenSourceForTesting: (suspend () -> String?)? = null
     }
 }

@@ -51,8 +51,18 @@ internal class AppForegroundTracker private constructor() :
             }
         }
 
+    /**
+     * Called on the main thread when the application comes to the foreground: the first Activity
+     * started after none was. Used to re-check state the system can change while the app is in
+     * the background -- the push token and the notification permission -- for which Android
+     * offers the SDK no callback of its own.
+     */
+    var onForeground: (() -> Unit)? = null
+
     override fun onActivityStarted(activity: Activity) {
-        startedActivities.incrementAndGet()
+        if (startedActivities.incrementAndGet() == 1) {
+            onForeground?.let { callback -> runCatching(callback) }
+        }
     }
 
     override fun onActivityStopped(activity: Activity) {

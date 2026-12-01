@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -76,6 +77,7 @@ class RegistrationScenariosTest {
 
     @After
     fun tearDown() {
+        com.ary.push.internal.token.TokenManager.tokenSourceForTesting = null
         PushCore.resetForTesting()
         server.shutdown()
         TimeZone.setDefault(savedTimeZone)
@@ -435,4 +437,117 @@ class RegistrationScenariosTest {
             .addData("title", "Sale")
             .addData("body", "50% off")
             .build()
+
+    // ------------------------------------------------------------------ stale push token
+
+    private fun fcmHolds(token: String?) {
+        com.ary.push.internal.token.TokenManager.tokenSourceForTesting = { token }
+    }
+
+    private fun anyRequestMentions(value: String) =
+        synchronized(requests) { requests.any { bodyOf(it).contains(value) } }
+
+    @Test
+    fun `S24 a token restored from backup is replaced at start and never sent`() {
+        // State after an Android Auto Backup restore: another installation's token in storage.
+        StorageManager(context).apply {
+            putString(StorageManager.KEY_INSTALLATION_ID, "restored-installation", durable = true)
+            putString(StorageManager.KEY_PUSH_TOKEN, "OLD-EXPIRED-TOKEN", durable = true)
+            putString(StorageManager.KEY_PUSH_PROVIDER, "fcm")
+        }
+        fcmHolds("CURRENT-TOKEN")
+
+        nativeLaunch()
+
+        assertTrue(bodyOf(registers().last()).contains("CURRENT-TOKEN"))
+        assertTrue("the expired token must never reach the server", !anyRequestMentions("OLD-EXPIRED-TOKEN"))
+    }
+
+    @Test
+    fun `S25 a rotation reported only to firebase_messaging is picked up at the next start`() {
+        fcmHolds("TOKEN-1")
+        flutterLaunch()
+        assertTrue(bodyOf(registers().last()).contains("TOKEN-1"))
+
+        // FCM rotates the token; onNewToken goes to firebase_messaging's service, not the SDK's.
+        fcmHolds("TOKEN-2")
+        flutterLaunch()
+
+        assertTrue(bodyOf(registers().last()).contains("TOKEN-2"))
+        val updates = synchronized(requests) { requests.filter { it.path.orEmpty().contains("/devices/update") } }
+        assertTrue(updates.any { bodyOf(it).contains("\"newToken\":\"TOKEN-2\"") })
+    }
+
+    @Test
+    fun `S26 a token forwarded by the app while running is sent at once`() {
+        fcmHolds("TOKEN-1")
+        flutterLaunch()
+        val registersBefore = registerCount()
+
+        // What the Flutter plugin's setFCMToken now does on Android.
+        com.ary.push.messaging.ARYPushMessaging.handleNewToken(context, "TOKEN-FORWARDED")
+        settle()
+
+        assertEquals(registersBefore + 1, registerCount())
+        assertTrue(bodyOf(registers().last()).contains("TOKEN-FORWARDED"))
+    }
+
+    @Test
+    fun `S27 an unchanged token at start sends nothing extra`() {
+        fcmHolds("TOKEN-1")
+        flutterLaunch()
+        val sent = requests.size
+
+        repeat(2) { flutterLaunch() }   // FCM still holds TOKEN-1
+
+        assertEquals(sent, requests.size)
+    }
+
+    @Test
+    fun `S28 when FCM is unavailable the stored token is kept`() {
+        fcmHolds("TOKEN-1")
+        flutterLaunch()
+        val sent = requests.size
+
+        fcmHolds(null)                  // Play services missing, offline, ...
+        flutterLaunch()
+
+        assertEquals(sent, requests.size)
+        assertTrue(bodyOf(registers().last()).contains("TOKEN-1"))
+    }
+
+    @Test
+    fun `S29 a token rotated while the app was in the background is sent when it returns`() {
+        fcmHolds("TOKEN-1")
+        nativeLaunch()
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        settle()
+        val before = requests.size
+
+        activity.pause().stop()               // background
+        settle()
+        fcmHolds("TOKEN-2")                   // rotated; onNewToken went to another service
+        activity.start().resume()             // foreground again, same process
+        settle()
+
+        assertTrue("the new token was sent", requests.drop(before).any { bodyOf(it).contains("TOKEN-2") })
+        assertTrue(requests.drop(before).none { bodyOf(it).contains("TOKEN-1") })
+    }
+
+    @Test
+    fun `S30 returning to the foreground with nothing changed sends nothing`() {
+        fcmHolds("TOKEN-1")
+        nativeLaunch()
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        settle()
+        val before = requests.size
+
+        repeat(3) {
+            activity.pause().stop()
+            settle()
+            activity.start().resume()
+            settle()
+        }
+        assertEquals(before, requests.size)
+    }
 }

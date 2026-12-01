@@ -99,6 +99,10 @@ internal class PushCore private constructor(
     @Volatile
     private var backend: PushBackend = NoopPushBackend
 
+    /** Set once the start-up token check with FCM has finished; nothing is sent before then. */
+    @Volatile
+    private var startupTokenCheckDone = false
+
     private val connectivity = ConnectivityMonitor(appContext) { syncManager.requestSync() }
 
     val syncManager: SyncManager = SyncManager(
@@ -109,7 +113,8 @@ internal class PushCore private constructor(
         retryManager = RetryManager(initialConfig.retry),
         backendProvider = { backend },
         installationProvider = { buildInstallation() },
-        environmentProvider = { environmentKey() }
+        environmentProvider = { environmentKey() },
+        readyToSync = { startupTokenCheckDone }
     )
 
     val tokenManager: TokenManager = TokenManager(storage) { token, provider ->
@@ -155,6 +160,7 @@ internal class PushCore private constructor(
         // A tap on a notification the system rendered arrives as intent extras on the host's own
         // Activity and nowhere else, so the SDK watches for it. See [handleLaunchIntent].
         foregroundTracker.onActivityIntent = { activity, intent -> handleLaunchIntent(activity, intent) }
+        foregroundTracker.onForeground = { refreshOnForeground() }
 
         val installationId = installationManager.installationId
         PushLogger.i { "Installation ID loaded" }
@@ -165,9 +171,14 @@ internal class PushCore private constructor(
         }
 
         scope.launch {
-            // The token is requested before registration so the first registration already
-            // carries it, which saves an immediate follow-up token update.
-            tokenManager.fetchToken()
+            // The token is checked with FCM before registration, on every start: the stored one
+            // may be stale (a rotation reported to another messaging service, or a backup
+            // restore), and the first registration should already carry the current token.
+            try {
+                tokenManager.syncWithTransport()
+            } finally {
+                startupTokenCheckDone = true
+            }
             syncManager.registerInstallationIfChanged()
             syncManager.requestSync()
         }
@@ -358,6 +369,25 @@ internal class PushCore private constructor(
             syncManager.enqueuePermissionUpdate(notificationsEffectivelyEnabled)
         }
         syncManager.registerInstallationIfChanged()
+    }
+
+    /**
+     * Re-checks what may have changed while the application was in the background.
+     *
+     * The push token: FCM may have rotated it and told only another messaging service (every
+     * Flutter application using firebase_messaging). The permission: the user may have switched
+     * notifications off or on in system Settings. Both are cheap to read; when neither changed,
+     * nothing is sent.
+     */
+    fun refreshOnForeground() {
+        if (permissionManager.recordStatusChange()) {
+            syncManager.enqueuePermissionUpdate(notificationsEffectivelyEnabled)
+        }
+        scope.launch {
+            tokenManager.syncWithTransport()
+            syncManager.registerInstallationIfChanged()
+            syncManager.requestSync()
+        }
     }
 
     /** Records a token reported by a messaging service, whether the SDK's or the host's. */

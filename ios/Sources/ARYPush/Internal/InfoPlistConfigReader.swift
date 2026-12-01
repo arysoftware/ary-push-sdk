@@ -52,8 +52,16 @@ enum InfoPlistConfigReader {
             proxyNotificationCenterDelegate:
                 dictionary["ProxyNotificationCenterDelegate"] as? Bool ?? true,
             proxyApplicationDelegate: dictionary["ProxyApplicationDelegate"] as? Bool ?? true,
-            universalLinkDomains: universalLinkDomains(bundle: bundle)
+            universalLinkDomains: universalLinkDomains(bundle: bundle),
+            tokenSource: tokenSource(bundle: bundle)
         )
+    }
+
+    /// The `TokenSource` string, read on its own so that it applies under Flutter too, whose
+    /// configuration always comes from `ARYPush.initialize(_:)`. Only `apns` changes anything.
+    static func tokenSource(bundle: Bundle = .main) -> PushTokenSource {
+        let dictionary = bundle.object(forInfoDictionaryKey: rootKey) as? [String: Any]
+        return (dictionary?["TokenSource"] as? String)?.lowercased() == "apns" ? .apns : .automatic
     }
 
     /// The `UniversalLinkDomains` array, read on its own so that it applies even when the

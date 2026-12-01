@@ -9,10 +9,11 @@ import UIKit
 /// * the **FCM registration token**, which Firebase issues only after it has been given the APNs
 ///   token, and which is what a Firebase-based backend must send to.
 ///
-/// Both are recorded, and ``provider`` says which one the backend should use. An application
-/// that uses Firebase Messaging calls ``ARYPush/setFCMToken(_:)`` from
-/// `messaging(_:didReceiveRegistrationToken:)`; an application that talks to APNs directly does
-/// nothing at all and gets the APNs token.
+/// Both are recorded, and ``provider`` says which one the backend should use. When Firebase
+/// Messaging is linked into the application the SDK reads the FCM token from Firebase itself
+/// (``syncWithFirebase()``) and never sends the APNs token, so the host has nothing to forward;
+/// ``ARYPush/setFCMToken(_:)`` still works for hosts that already call it. An application without
+/// Firebase, or one configured with ``PushTokenSource/apns``, gets the APNs token.
 final class TokenManager {
 
     private let storage: StorageManager
@@ -20,8 +21,17 @@ final class TokenManager {
     private let lock = NSLock()
     private var listeners: [UUID: (String) -> Void] = [:]
 
-    init(storage: StorageManager, onTokenChanged: @escaping (String, PushProvider) -> Void) {
+    /// Firebase Messaging when the SDK should use FCM tokens, `nil` when it should use APNs.
+    /// Evaluated on every use, so a reconfiguration takes effect at once.
+    private let firebase: () -> FirebaseMessagingBridge?
+
+    init(
+        storage: StorageManager,
+        firebase: @escaping () -> FirebaseMessagingBridge? = { nil },
+        onTokenChanged: @escaping (String, PushProvider) -> Void
+    ) {
         self.storage = storage
+        self.firebase = firebase
         self.onTokenChanged = onTokenChanged
     }
 
@@ -62,11 +72,41 @@ final class TokenManager {
 
         // Firebase, when present, owns the token the backend sends to. Overwriting an FCM token
         // with an APNs token would silently point the backend at the wrong transport.
+        if let firebase = firebase() {
+            firebase.supplyAPNsTokenIfMissing(deviceToken)
+            PushLogger.debug("Firebase Messaging is linked; APNs token stored, FCM token used instead")
+            syncWithFirebase()
+            return
+        }
         guard provider != .fcm else {
             PushLogger.debug("FCM is the active provider; APNs token stored but not synchronised")
             return
         }
         apply(token: hex, provider: .apns)
+    }
+
+    /// Reads the FCM token from Firebase and records it when it differs from the stored one.
+    ///
+    /// Called at start, whenever the application comes to the foreground, when Firebase announces a
+    /// new token, and after an APNs token arrives. A stored token is only ever replaced by the token
+    /// Firebase holds now, so an out-of-date token (rotated while the app was not running, or
+    /// restored from a backup) is corrected before it can be sent again. When Firebase is not
+    /// configured yet, or has no token, the stored token is kept.
+    ///
+    /// - Parameter announced: the token carried by Firebase's refresh notification, if any.
+    @discardableResult
+    func syncWithFirebase(announced: String? = nil) -> String? {
+        guard let firebase = firebase() else { return currentToken }
+        let fromFirebase = announced.flatMap { $0.isEmpty ? nil : $0 } ?? firebase.currentToken()
+        guard let token = fromFirebase else {
+            PushLogger.debug("Firebase Messaging has no token yet; keeping the stored push token")
+            return currentToken
+        }
+        if let stored = currentToken, stored != token, provider == .fcm {
+            PushLogger.info("Stored push token was out of date; replaced with Firebase's current token")
+        }
+        apply(token: token, provider: .fcm)
+        return token
     }
 
     /// Records an FCM registration token supplied by the host application.

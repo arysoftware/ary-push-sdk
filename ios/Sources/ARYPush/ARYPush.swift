@@ -146,8 +146,9 @@ public enum ARYPush {
         core("getInstallationId")?.installationManager.installationId
     }
 
-    /// The current push token: the FCM registration token when one has been supplied, otherwise
-    /// the APNs device token as a hex string.
+    /// The current push token: the FCM registration token when Firebase Messaging is linked into
+    /// the application (the SDK reads it from Firebase), otherwise the APNs device token as a hex
+    /// string.
     ///
     /// `nil` until APNs has issued one, which requires authorization and a network. The host
     /// application never has to send this to the backend; the SDK registers it automatically.
@@ -455,8 +456,8 @@ public extension ARYPush {
 //
 //  * a team whose policy forbids runtime method manipulation sets `proxyApplicationDelegate` and
 //    `proxyNotificationCenterDelegate` to false and forwards explicitly;
-//  * an application that uses Firebase Messaging hands the SDK the FCM registration token, which
-//    only Firebase knows.
+//  * an application that uses Firebase Messaging may still hand the SDK the FCM registration token
+//    itself, although the SDK now reads it from Firebase on its own.
 
 public extension ARYPush {
 
@@ -490,10 +491,11 @@ public extension ARYPush {
 
     /// Hands the SDK an FCM registration token.
     ///
-    /// Call this from `messaging(_:didReceiveRegistrationToken:)` when the host application uses
-    /// Firebase Messaging. The SDK then records `fcm` as the provider and synchronises the FCM
-    /// token rather than the APNs one, because those are different values and a backend that
-    /// sends through Firebase must be given the Firebase token.
+    /// Optional. When Firebase Messaging is linked into the application the SDK reads the FCM
+    /// token from Firebase itself -- at start, on every return to the foreground and whenever
+    /// Firebase announces a new token -- and registers it instead of the APNs token. Calling this
+    /// from `messaging(_:didReceiveRegistrationToken:)` as well is harmless: an unchanged token
+    /// sends nothing.
     ///
     /// Applications that talk to APNs directly never call this.
     static func setFCMToken(_ token: String) {

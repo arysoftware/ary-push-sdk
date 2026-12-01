@@ -223,13 +223,15 @@ void main() {
   });
 
   group('in-app notifications switch', () {
-    test('setNotificationsEnabled sends the choice to the native side', () async {
+    test('setNotificationsEnabled sends the choice to the native side',
+        () async {
       await ARYPush.setNotificationsEnabled(false);
       await ARYPush.setNotificationsEnabled(true);
 
       expect(
         calls
-            .where((MethodCall call) => call.method == 'setNotificationsEnabled')
+            .where(
+                (MethodCall call) => call.method == 'setNotificationsEnabled')
             .map((MethodCall call) => call.arguments)
             .toList(),
         <Object?>[
@@ -247,7 +249,9 @@ void main() {
       expect(await ARYPush.isNotificationsEnabled(), isTrue);
     });
 
-    test('isNotificationsEnabled defaults to on when the native side has no answer', () async {
+    test(
+        'isNotificationsEnabled defaults to on when the native side has no answer',
+        () async {
       expect(await ARYPush.isNotificationsEnabled(), isTrue);
     });
   });

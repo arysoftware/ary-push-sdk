@@ -2,6 +2,7 @@ package com.ary.push.flutter
 
 import android.content.Context
 import com.ary.push.ARYPush
+import com.ary.push.messaging.ARYPushMessaging
 import com.ary.push.model.PushNotification
 import com.ary.push.model.PushPermissionStatus
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -281,13 +282,17 @@ public class ARYPushPlugin :
                 result.success(null)
             }
 
-            // Accepted and ignored on Android, rather than notImplemented().
-            //
-            // The call exists for iOS, where Firebase owns the token the backend must send to and
-            // only the host application can hand it over. On Android the SDK receives FCM tokens
-            // directly from FirebaseMessaging, so there is nothing to supply -- but cross-platform
-            // Dart calls this unconditionally, and an error here would look like a real failure.
-            "setFCMToken" -> result.success(null)
+            // FCM reports a new token only to the highest-priority messaging service, and with
+            // firebase_messaging installed that is firebase_messaging's, not the SDK's. Forwarding
+            // the token the application received is the only way the SDK hears of a refresh
+            // while the app is running; the same token twice is ignored.
+            "setFCMToken" -> {
+                val token = call.argument<String>("token")
+                if (!token.isNullOrBlank()) {
+                    ARYPushMessaging.handleNewToken(applicationContext, token)
+                }
+                result.success(null)
+            }
 
             "flush" -> {
                 ARYPush.flush()

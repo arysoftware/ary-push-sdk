@@ -53,6 +53,19 @@ final class PushCore {
     private var restClient: RestClient?
     private var notificationProxy: NotificationCenterDelegateProxy?
     private var foregroundObserver: NSObjectProtocol?
+    private var firebaseTokenObserver: NSObjectProtocol?
+
+    /// Firebase Messaging, reached at runtime. Replaceable in tests.
+    static var firebaseBridge: FirebaseMessagingBridge = RuntimeFirebaseMessagingBridge.shared
+
+    /// Firebase Messaging when the configuration and the application call for FCM tokens.
+    var firebaseForTokens: FirebaseMessagingBridge? {
+        configLock.lock()
+        let source = config.tokenSource
+        configLock.unlock()
+        let bridge = Self.firebaseBridge
+        return source == .automatic && bridge.isLinked ? bridge : nil
+    }
 
     private let configLock = NSLock()
 
@@ -98,7 +111,10 @@ final class PushCore {
         )
         requestSync = { [weak self] in self?.syncManager.requestSync() }
 
-        self.tokenManager = TokenManager(storage: storage) { [weak self] token, provider in
+        self.tokenManager = TokenManager(
+            storage: storage,
+            firebase: { [weak self] in self?.firebaseForTokens }
+        ) { [weak self] token, provider in
             self?.syncManager.enqueueTokenUpdate(token: token, provider: provider)
         }
         self.userManager = UserManager(storage: storage) { [weak self] userId in
@@ -221,6 +237,13 @@ extension PushCore {
         connectivity.start()
         installProxies()
         observeForeground()
+        observeFirebaseToken()
+
+        // Before anything is synchronised: a stored token Firebase has since replaced must not
+        // be sent again.
+        if firebaseForTokens != nil {
+            tokenManager.syncWithFirebase()
+        }
 
         let installationId = installationManager.installationId
         PushLogger.info("Installation ID loaded")
@@ -358,11 +381,31 @@ extension PushCore {
         }
     }
 
+    /// Follows Firebase's token announcements, so a new FCM token -- the first one, or a rotation
+    /// -- reaches the backend without the host forwarding it.
+    private func observeFirebaseToken() {
+        let bridge = Self.firebaseBridge
+        guard bridge.isLinked else { return }
+        firebaseTokenObserver = NotificationCenter.default.addObserver(
+            forName: bridge.tokenRefreshedNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let self, self.firebaseForTokens != nil else { return }
+            self.tokenManager.syncWithFirebase(announced: notification.object as? String)
+            self.syncManager.registerInstallationIfChanged()
+        }
+    }
+
     /// Flushes pending work and releases resources. Used by tests and by Flutter engine teardown.
     func shutdown() {
         if let foregroundObserver {
             NotificationCenter.default.removeObserver(foregroundObserver)
             self.foregroundObserver = nil
+        }
+        if let firebaseTokenObserver {
+            NotificationCenter.default.removeObserver(firebaseTokenObserver)
+            self.firebaseTokenObserver = nil
         }
         tagManager.flushNow()
         connectivity.stop()
@@ -812,6 +855,10 @@ extension PushCore {
     /// meantime. Neither event has a callback, so both are sampled.
     func refreshOnForeground() {
         recaptureNotificationDelegateIfNeeded()
+        if firebaseForTokens != nil {
+            tokenManager.syncWithFirebase()
+            syncManager.registerInstallationIfChanged()
+        }
         permissionManager.status { [weak self] status in
             guard let self else { return }
             if self.permissionManager.recordStatusChange(status) {

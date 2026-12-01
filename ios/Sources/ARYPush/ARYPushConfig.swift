@@ -27,6 +27,17 @@ public enum PushLogLevel: Int, Comparable {
 }
 
 /// Transport-level timeouts for backend synchronisation.
+/// Which push token the SDK registers with the backend.
+public enum PushTokenSource: Equatable {
+    /// The FCM registration token whenever Firebase Messaging is linked into the application,
+    /// read from Firebase by the SDK itself; the APNs device token only in an application without
+    /// Firebase. The default.
+    case automatic
+    /// Always the APNs device token, even when Firebase Messaging is linked. Only for a backend
+    /// that sends through APNs directly.
+    case apns
+}
+
 public struct NetworkConfig {
     public let requestTimeout: TimeInterval
     public let resourceTimeout: TimeInterval
@@ -257,6 +268,10 @@ public struct ARYPushConfig {
     /// `UniversalLinkDomains` array in the `ARYPush` Info.plist dictionary; both lists apply.
     public let universalLinkDomains: [String]
 
+    /// Which push token is registered. See ``PushTokenSource``; also read from the `TokenSource`
+    /// string (`automatic` or `apns`) in the `ARYPush` Info.plist dictionary.
+    public let tokenSource: PushTokenSource
+
     public init(
         enableLogging: Bool = false,
         logLevel: PushLogLevel = .info,
@@ -274,7 +289,8 @@ public struct ARYPushConfig {
         tagSyncDebounce: TimeInterval = 0.75,
         proxyNotificationCenterDelegate: Bool = true,
         proxyApplicationDelegate: Bool = true,
-        universalLinkDomains: [String] = []
+        universalLinkDomains: [String] = [],
+        tokenSource: PushTokenSource = .automatic
     ) {
         self.enableLogging = enableLogging
         self.logLevel = logLevel
@@ -293,5 +309,6 @@ public struct ARYPushConfig {
         self.proxyNotificationCenterDelegate = proxyNotificationCenterDelegate
         self.proxyApplicationDelegate = proxyApplicationDelegate
         self.universalLinkDomains = universalLinkDomains
+        self.tokenSource = tokenSource
     }
 }

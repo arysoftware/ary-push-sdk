@@ -54,7 +54,13 @@ internal class SyncManager(
      * The identity is also part of the registration hash, so moving to another server or project
      * registers once on its own and reconfiguring into the same environment does not.
      */
-    private val environmentProvider: () -> String? = { DEFAULT_ENVIRONMENT }
+    private val environmentProvider: () -> String? = { DEFAULT_ENVIRONMENT },
+    /**
+     * False while something must happen before anything is sent: at start, the push token is
+     * checked with FCM first, so no request goes out with a stored token FCM has replaced.
+     * Work queued meanwhile waits and is sent once this turns true and [requestSync] is called.
+     */
+    private val readyToSync: () -> Boolean = { true }
 ) {
 
     private val drainMutex = Mutex()
@@ -164,6 +170,7 @@ internal class SyncManager(
     fun requestSync() {
         // Queued operations wait for a real backend instead of being "delivered" to the no-op one.
         if (environmentProvider() == null) return
+        if (!readyToSync()) return
         if (queue.isEmpty()) return
         if (drainJob?.isActive == true) return
         drainJob = scope.launch { drain() }
